@@ -6,7 +6,9 @@ export const ALLOWED_EXTENSIONS = ['.pdf', '.txt', '.md'];
 
 function getApiUrl() {
   if (!API_URL) {
-    throw new Error('VITE_API_URL environment variable is not configured.');
+    throw new Error(
+      'VITE_API_URL is not configured. Add VITE_API_URL to your client Vercel Environment Variables (e.g. https://<your-server>.vercel.app/api) and redeploy.'
+    );
   }
   return API_URL;
 }

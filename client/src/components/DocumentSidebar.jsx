@@ -68,9 +68,7 @@ export default function DocumentSidebar({
       await uploadDocument(file);
       setRefreshKey((k) => k + 1);
     } catch (error) {
-      setErrorMsg(
-        `${error.message} (Supported: ${ALLOWED_EXTENSIONS.join(', ')} · Max size: 4 MB)`
-      );
+      setErrorMsg(error.message || 'Failed to upload document');
     } finally {
       setUploading(false);
     }
