@@ -1,7 +1,24 @@
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const RAW_API_URL = import.meta.env.VITE_API_URL || '';
+const API_URL = RAW_API_URL.replace(/\/$/, '');
+
+export const MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB
+export const ALLOWED_EXTENSIONS = ['.pdf', '.txt', '.md'];
+
+function getApiUrl() {
+  if (!API_URL) {
+    throw new Error('VITE_API_URL environment variable is not configured.');
+  }
+  return API_URL;
+}
+
+async function parseErrorMessage(response, fallback) {
+  const errorData = await response.json().catch(() => ({}));
+  return errorData.error?.message || fallback;
+}
 
 /**
  * Uploads a document file to the server.
+ * Note: Do NOT set Content-Type manually so the browser includes the multipart boundary.
  * @param {File} file
  * @returns {Promise<{docId: string, fileName: string, chunkCount: number, status: string}>}
  */
@@ -9,14 +26,13 @@ export async function uploadDocument(file) {
   const formData = new FormData();
   formData.append('file', file);
 
-  const response = await fetch(`${API_URL}/documents/upload`, {
+  const response = await fetch(`${getApiUrl()}/documents/upload`, {
     method: 'POST',
     body: formData,
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error?.message || 'Failed to upload document');
+    throw new Error(await parseErrorMessage(response, `Upload failed (HTTP ${response.status})`));
   }
 
   const data = await response.json();
@@ -28,13 +44,12 @@ export async function uploadDocument(file) {
  * @returns {Promise<Array<{id: string, fileName: string, uploadDate: string, chunkCount: number, status: string}>>}
  */
 export async function fetchDocuments() {
-  const response = await fetch(`${API_URL}/documents`, {
+  const response = await fetch(`${getApiUrl()}/documents`, {
     method: 'GET',
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error?.message || 'Failed to fetch documents');
+    throw new Error(await parseErrorMessage(response, 'Failed to fetch documents'));
   }
 
   const data = await response.json();
@@ -47,13 +62,12 @@ export async function fetchDocuments() {
  * @returns {Promise<void>}
  */
 export async function deleteDocument(docId) {
-  const response = await fetch(`${API_URL}/documents/${docId}`, {
+  const response = await fetch(`${getApiUrl()}/documents/${docId}`, {
     method: 'DELETE',
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error?.message || 'Failed to delete document');
+    throw new Error(await parseErrorMessage(response, 'Failed to delete document'));
   }
 }
 
@@ -64,7 +78,7 @@ export async function deleteDocument(docId) {
  * @returns {Promise<{answer: string, sources: Array<{id: number, text: string, fileName: string, score: number}>}>}
  */
 export async function sendChat(question, docIds = []) {
-  const response = await fetch(`${API_URL}/chat`, {
+  const response = await fetch(`${getApiUrl()}/chat`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -73,8 +87,7 @@ export async function sendChat(question, docIds = []) {
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error?.message || 'Failed to get answer');
+    throw new Error(await parseErrorMessage(response, 'Failed to get answer'));
   }
 
   const data = await response.json();

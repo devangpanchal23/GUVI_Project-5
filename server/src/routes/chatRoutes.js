@@ -3,12 +3,16 @@ import { generateAnswer } from '../services/ragService.js';
 
 const router = express.Router();
 
+const asyncHandler = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
+
 /**
  * POST /api/chat
  * Receives a user question, performs RAG retrieval, and returns a grounded answer with citations.
  */
-router.post('/', async (req, res, next) => {
-  try {
+router.post(
+  '/',
+  asyncHandler(async (req, res) => {
     const { question, docIds } = req.body;
 
     if (!question || typeof question !== 'string' || question.trim().length === 0) {
@@ -28,9 +32,7 @@ router.post('/', async (req, res, next) => {
         timestamp: new Date().toISOString(),
       },
     });
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 export default router;

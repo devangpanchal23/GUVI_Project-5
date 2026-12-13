@@ -2,17 +2,22 @@ import express from 'express';
 import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 
-import { addDocument, getDocument, removeDocument, loadDocuments, saveDocuments } from '../services/registryService.js';
+import { addDocument, getDocument, removeDocument, loadDocuments } from '../services/registryService.js';
 import { processFile } from '../services/parserService.js';
 import { embedTexts } from '../services/embeddingService.js';
-import { upsertVectors, deleteVectorsByDocId, listDocumentsFromPinecone } from '../services/vectorService.js';
+import { upsertVectors, deleteVectorsByDocId } from '../services/vectorService.js';
 
 const router = express.Router();
 
-// Configure multer for in-memory uploads
+const MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB (under Vercel's 4.5 MB body limit)
+
+const asyncHandler = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
+
+// Configure multer for in-memory uploads (no disk writes)
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max
+  limits: { fileSize: MAX_FILE_SIZE_BYTES },
   fileFilter: (req, file, cb) => {
     const ext = file.originalname.toLowerCase();
     if (ext.endsWith('.pdf') || ext.endsWith('.txt') || ext.endsWith('.md')) {
@@ -29,16 +34,18 @@ const upload = multer({
  * POST /api/documents/upload
  * Uploads a document, extracts text, chunks it, generates embeddings, and upserts to Pinecone.
  */
-router.post('/upload', upload.single('file'), async (req, res, next) => {
-  try {
+router.post(
+  '/upload',
+  upload.single('file'),
+  asyncHandler(async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ success: false, error: { message: 'No file provided' } });
     }
 
-    const { originalname: fileName } = req.file;
+    const { originalname: fileName, size, mimetype: mimeType } = req.file;
     const docId = uuidv4();
 
-    // 1. Extract text and chunk
+    // 1. Extract text and chunk from memory buffer
     const chunks = await processFile(req.file.buffer, fileName, docId);
 
     if (chunks.length === 0) {
@@ -53,7 +60,7 @@ router.post('/upload', upload.single('file'), async (req, res, next) => {
     const embeddings = await embedTexts(texts);
 
     // 3. Upsert vectors to Pinecone
-    const uploadDate = new Date().toISOString();
+    const uploadedAt = new Date().toISOString();
     const vectors = chunks.map((chunk, i) => ({
       id: `${docId}-${chunk.chunkIndex}`,
       values: embeddings[i],
@@ -61,89 +68,81 @@ router.post('/upload', upload.single('file'), async (req, res, next) => {
         docId,
         fileName,
         chunkIndex: chunk.chunkIndex,
-        uploadDate,
+        uploadedAt,
         text: chunk.text,
       },
     }));
 
     await upsertVectors(vectors);
 
-    // 4. Persist document metadata
+    // 4. Persist document metadata in MongoDB (or local fallback in dev)
     const docEntry = {
       id: docId,
+      docId,
       fileName,
-      uploadDate,
+      size,
+      mimeType,
       chunkCount: chunks.length,
+      uploadedAt,
+      uploadDate: uploadedAt,
       status: 'indexed',
     };
-    addDocument(docEntry);
+    await addDocument(docEntry);
 
     res.status(201).json({
       success: true,
       data: {
         docId,
         fileName,
+        size,
+        mimeType,
         chunkCount: chunks.length,
+        uploadedAt,
         status: 'indexed',
       },
     });
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 /**
  * GET /api/documents
  * Lists all indexed documents.
  */
-router.get('/', async (req, res, next) => {
-  try {
-    const localDocs = loadDocuments();
-    if (process.env.VERCEL || localDocs.length === 0) {
-      const pineconeDocs = await listDocumentsFromPinecone();
-      const localById = new Map(localDocs.map((d) => [d.id, d]));
-      const merged = pineconeDocs.map((pDoc) => ({
-        ...pDoc,
-        uploadDate: localById.get(pDoc.id)?.uploadDate || pDoc.uploadDate,
-      }));
-      if (merged.length > 0) {
-        saveDocuments(merged);
-      }
-      return res.json({ success: true, data: merged });
-    }
-    res.json({ success: true, data: localDocs });
-  } catch (error) {
-    next(error);
-  }
-});
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const documents = await loadDocuments();
+    res.json({ success: true, data: documents });
+  })
+);
 
 /**
  * DELETE /api/documents/:docId
- * Deletes a document and its vectors from Pinecone.
+ * Deletes a document's vectors from Pinecone first, then removes its registry record.
  */
-router.delete('/:docId', async (req, res, next) => {
-  try {
+router.delete(
+  '/:docId',
+  asyncHandler(async (req, res) => {
     const { docId } = req.params;
 
-    let doc = getDocument(docId);
-    if (!doc && process.env.VERCEL) {
-      const pineconeDocs = await listDocumentsFromPinecone();
-      doc = pineconeDocs.find((d) => d.id === docId);
-    }
+    const doc = await getDocument(docId);
     if (!doc) {
       return res.status(404).json({ success: false, error: { message: 'Document not found' } });
     }
 
-    // Delete vectors from Pinecone (pass chunkCount for ID-based deletion)
-    await deleteVectorsByDocId(docId, doc.chunkCount || 0);
+    // Delete vectors from Pinecone first; if this fails, the registry record remains intact
+    try {
+      await deleteVectorsByDocId(docId, doc.chunkCount || 0);
+    } catch (error) {
+      const err = new Error(`Failed to delete document vectors from Pinecone: ${error.message}`);
+      err.statusCode = error.statusCode || 502;
+      throw err;
+    }
 
-    // Remove from registry
-    removeDocument(docId);
+    await removeDocument(docId);
 
     res.json({ success: true, data: { message: 'Document deleted successfully' } });
-  } catch (error) {
-    next(error);
-  }
-});
+  })
+);
 
 export default router;

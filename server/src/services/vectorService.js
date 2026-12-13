@@ -4,19 +4,21 @@ import config, { assertRequiredEnv } from '../config/env.js';
 
 const { pinecone, gemini } = config;
 
-let pineconeClient = null;
-let index = null;
+if (!globalThis.__pineconeCache) {
+  globalThis.__pineconeCache = { client: null, index: null, initPromise: null };
+}
 
 /**
  * Waits until the Pinecone index is ready (not initializing).
+ * @param {Pinecone} client
  * @param {string} indexName
  * @param {number} maxRetries
  * @param {number} delayMs
  */
-async function waitForIndexReady(indexName, maxRetries = 30, delayMs = 2000) {
+async function waitForIndexReady(client, indexName, maxRetries = 30, delayMs = 2000) {
   for (let i = 0; i < maxRetries; i++) {
     try {
-      const desc = await pineconeClient.describeIndex(indexName);
+      const desc = await client.describeIndex(indexName);
       if (desc.status?.ready) {
         return;
       }
@@ -30,42 +32,51 @@ async function waitForIndexReady(indexName, maxRetries = 30, delayMs = 2000) {
 
 /**
  * Initializes the Pinecone client and connects to the target index namespace.
- * Creates the index if it does not exist and waits until it is ready.
+ * Caches client/index on globalThis across serverless invocations.
  */
 async function initPinecone() {
   assertRequiredEnv();
-  if (index) return index;
+  const cache = globalThis.__pineconeCache;
+  if (cache.index) return cache.index;
 
-  const client = new Pinecone({ apiKey: pinecone.apiKey });
-  pineconeClient = client;
+  if (!cache.initPromise) {
+    cache.initPromise = (async () => {
+      const client = new Pinecone({ apiKey: pinecone.apiKey });
 
-  // Check if index exists, create if not
-  const existingIndexes = await client.listIndexes();
-  const indexExists = (existingIndexes.indexes || []).some(
-    (idx) => idx.name === pinecone.indexName
-  );
+      const existingIndexes = await client.listIndexes();
+      const indexExists = (existingIndexes.indexes || []).some(
+        (idx) => idx.name === pinecone.indexName
+      );
 
-  if (!indexExists) {
-    await client.createIndex({
-      name: pinecone.indexName,
-      dimension: gemini.embeddingDimension,
-      metric: 'cosine',
-      spec: {
-        serverless: {
-          cloud: 'aws',
-          region: 'us-east-1',
-        },
-      },
+      if (!indexExists) {
+        await client.createIndex({
+          name: pinecone.indexName,
+          dimension: gemini.embeddingDimension,
+          metric: 'cosine',
+          spec: {
+            serverless: {
+              cloud: 'aws',
+              region: 'us-east-1',
+            },
+          },
+        });
+
+        await waitForIndexReady(client, pinecone.indexName);
+      }
+
+      const nsIndex = client
+        .index(pinecone.indexName)
+        .namespace(pinecone.namespace || 'default');
+      cache.client = client;
+      cache.index = nsIndex;
+      return nsIndex;
+    })().catch((err) => {
+      cache.initPromise = null;
+      throw err;
     });
-
-    // Wait until the newly created index is ready before upserting
-    await waitForIndexReady(pinecone.indexName);
   }
 
-  index = client
-    .index(pinecone.indexName)
-    .namespace(pinecone.namespace || 'default');
-  return index;
+  return cache.initPromise;
 }
 
 /**

@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { uploadDocument, fetchDocuments, deleteDocument } from '../services/api.js';
+import {
+  uploadDocument,
+  fetchDocuments,
+  deleteDocument,
+  MAX_FILE_SIZE_BYTES,
+  ALLOWED_EXTENSIONS,
+} from '../services/api.js';
 
 /**
  * Sidebar for document upload and management.
@@ -20,6 +26,7 @@ export default function DocumentSidebar({
   const [uploading, setUploading] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [dragActive, setDragActive] = useState(false);
+  const [errorMsg, setErrorMsg] = useState(null);
 
   const onUploadSuccessRef = useRef(onUploadSuccess);
   onUploadSuccessRef.current = onUploadSuccess;
@@ -31,8 +38,43 @@ export default function DocumentSidebar({
       })
       .catch((err) => {
         console.error('Failed to load documents:', err);
+        setErrorMsg(err.message || 'Failed to load documents');
       });
   }, [refreshKey]);
+
+  const validateAndUpload = async (file) => {
+    if (!file) return;
+    setErrorMsg(null);
+
+    const lowerName = file.name.toLowerCase();
+    const isAllowedExt = ALLOWED_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+    if (!isAllowedExt) {
+      setErrorMsg(
+        `Unsupported file type. Allowed formats: ${ALLOWED_EXTENSIONS.join(', ')} (max 4 MB).`
+      );
+      return;
+    }
+
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+      setErrorMsg(
+        `File is too large (${sizeMb} MB). Maximum upload size is 4 MB. Supported types: ${ALLOWED_EXTENSIONS.join(', ')}.`
+      );
+      return;
+    }
+
+    setUploading(true);
+    try {
+      await uploadDocument(file);
+      setRefreshKey((k) => k + 1);
+    } catch (error) {
+      setErrorMsg(
+        `${error.message} (Supported: ${ALLOWED_EXTENSIONS.join(', ')} · Max size: 4 MB)`
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -48,45 +90,23 @@ export default function DocumentSidebar({
     e.preventDefault();
     setDragActive(false);
     const file = e.dataTransfer.files[0];
-    if (!file) return;
-    if (!file.name.toLowerCase().match(/\.(pdf|txt|md)$/)) {
-      alert('Only .pdf, .txt, and .md files are allowed');
-      return;
-    }
-    setUploading(true);
-    try {
-      const result = await uploadDocument(file);
-      setRefreshKey((k) => k + 1);
-    } catch (error) {
-      alert(error.message);
-    } finally {
-      setUploading(false);
-    }
+    await validateAndUpload(file);
   };
 
   const handleFileChange = async (e) => {
     const file = e.target.files[0];
-    if (!file) return;
-
-    setUploading(true);
-    try {
-      const result = await uploadDocument(file);
-      setRefreshKey((k) => k + 1);
-      e.target.value = '';
-    } catch (error) {
-      alert(error.message);
-    } finally {
-      setUploading(false);
-    }
+    e.target.value = '';
+    await validateAndUpload(file);
   };
 
   const handleDelete = async (docId) => {
     if (!window.confirm(`Delete "${documents.find((d) => d.id === docId)?.fileName}"?`)) return;
+    setErrorMsg(null);
     try {
       await deleteDocument(docId);
       setRefreshKey((k) => k + 1);
     } catch (error) {
-      alert(error.message);
+      setErrorMsg(error.message || 'Failed to delete document');
     }
   };
 
@@ -120,7 +140,9 @@ export default function DocumentSidebar({
             </button>
           )}
         </div>
-        <p className="text-xs text-gray-500 mb-3">Upload PDF, TXT, or MD files (or drag &amp; drop)</p>
+        <p className="text-xs text-gray-500 mb-3">
+          Upload PDF, TXT, or MD (max 4 MB · drag &amp; drop)
+        </p>
 
         <label className="block">
           <input
@@ -138,6 +160,23 @@ export default function DocumentSidebar({
               <div className="h-full bg-blue-600 w-full animate-pulse" />
             </div>
             <p className="text-xs text-blue-600 mt-1">Uploading &amp; indexing...</p>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 flex items-start justify-between gap-2"
+          >
+            <span className="break-words">{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              className="text-red-500 hover:text-red-700 font-semibold flex-shrink-0"
+              aria-label="Dismiss error"
+            >
+              ×
+            </button>
           </div>
         )}
       </div>

@@ -8,30 +8,41 @@ import chatRoutes from './routes/chatRoutes.js';
 
 const app = express();
 
-// Build CORS allowlist (supports comma-separated CLIENT_URL or * and *.vercel.app on Vercel)
-const configuredOrigins = (env.clientUrl || '')
+// Build CORS allowlist from CLIENT_ORIGIN (comma-separated supported), plus localhost in development
+const configuredOrigins = (env.clientOrigin || '')
   .split(',')
   .map((o) => o.trim().replace(/\/$/, ''))
   .filter(Boolean);
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      const normalized = origin.replace(/\/$/, '');
-      if (
-        configuredOrigins.includes('*') ||
-        configuredOrigins.includes(normalized) ||
-        normalized === 'http://localhost:5173' ||
-        (process.env.VERCEL && !process.env.CLIENT_URL && normalized.endsWith('.vercel.app'))
-      ) {
-        return callback(null, true);
-      }
-      return callback(new Error(`CORS blocked for origin: ${origin}`));
-    },
-  })
-);
-app.use(express.json({ limit: '10mb' }));
+const isDev = env.nodeEnv !== 'production';
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const normalized = origin.replace(/\/$/, '');
+    if (
+      configuredOrigins.includes('*') ||
+      configuredOrigins.includes(normalized) ||
+      (isDev && normalized === 'http://localhost:5173')
+    ) {
+      return callback(null, true);
+    }
+    const err = new Error(`CORS blocked for origin: ${origin}`);
+    err.statusCode = 403;
+    return callback(err);
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  optionsSuccessStatus: 204,
+};
+
+const corsMiddleware = cors(corsOptions);
+
+// Apply CORS (and explicit OPTIONS preflight) before all routes and error handlers
+app.use(corsMiddleware);
+app.options('*', corsMiddleware);
+
+app.use(express.json({ limit: '4mb' }));
 
 // Root endpoint
 app.get('/', (req, res) => {

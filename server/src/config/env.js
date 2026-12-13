@@ -1,10 +1,14 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-const REQUIRED_ENV = ['GEMINI_API_KEY', 'PINECONE_API_KEY', 'PINECONE_INDEX_NAME'];
+const BASE_REQUIRED_ENV = ['GEMINI_API_KEY', 'PINECONE_API_KEY', 'PINECONE_INDEX_NAME'];
 
 function getMissingEnv() {
-  return REQUIRED_ENV.filter((key) => !process.env[key]);
+  const required = [...BASE_REQUIRED_ENV];
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    required.push('MONGODB_URI');
+  }
+  return required.filter((key) => !process.env[key]);
 }
 
 function assertRequiredEnv() {
@@ -20,8 +24,13 @@ export { getMissingEnv, assertRequiredEnv };
 
 export default {
   port: parseInt(process.env.PORT, 10) || 5000,
-  clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
+  clientOrigin: process.env.CLIENT_ORIGIN || process.env.CLIENT_URL || 'http://localhost:5173',
   nodeEnv: process.env.NODE_ENV || 'development',
+
+  mongodb: {
+    uri: process.env.MONGODB_URI,
+    dbName: process.env.MONGODB_DB || 'docqa',
+  },
 
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
