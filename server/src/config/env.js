@@ -1,15 +1,22 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-const requiredEnv = ['GEMINI_API_KEY', 'PINECONE_API_KEY', 'PINECONE_INDEX_NAME'];
+const REQUIRED_ENV = ['GEMINI_API_KEY', 'PINECONE_API_KEY', 'PINECONE_INDEX_NAME'];
 
-for (const key of requiredEnv) {
-  if (!process.env[key]) {
-    const err = new Error(`Missing required environment variable: ${key}`);
+function getMissingEnv() {
+  return REQUIRED_ENV.filter((key) => !process.env[key]);
+}
+
+function assertRequiredEnv() {
+  const missing = getMissingEnv();
+  if (missing.length > 0) {
+    const err = new Error(`Missing required environment variable(s): ${missing.join(', ')}`);
     err.statusCode = 503;
     throw err;
   }
 }
+
+export { getMissingEnv, assertRequiredEnv };
 
 export default {
   port: parseInt(process.env.PORT, 10) || 5000,

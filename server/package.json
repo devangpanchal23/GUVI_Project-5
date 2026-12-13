@@ -4,7 +4,7 @@
   "description": "AI-Powered Document Q&A Chatbot (RAG) Backend",
   "type": "module",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=20.0.0"
   },
   "main": "src/index.js",
   "scripts": {

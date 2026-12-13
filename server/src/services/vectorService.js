@@ -1,6 +1,6 @@
 import { Pinecone } from '@pinecone-database/pinecone';
 
-import config from '../config/env.js';
+import config, { assertRequiredEnv } from '../config/env.js';
 
 const { pinecone, gemini } = config;
 
@@ -33,6 +33,7 @@ async function waitForIndexReady(indexName, maxRetries = 30, delayMs = 2000) {
  * Creates the index if it does not exist and waits until it is ready.
  */
 async function initPinecone() {
+  assertRequiredEnv();
   if (index) return index;
 
   const client = new Pinecone({ apiKey: pinecone.apiKey });
@@ -126,18 +127,104 @@ async function queryVectors(queryEmbedding, topK, docIds = [], threshold = 0.35)
 async function deleteVectorsByDocId(docId, chunkCount = 0) {
   const nsIndex = await initPinecone();
 
+  let ids = [];
   if (chunkCount > 0) {
-    // Delete by explicit vector IDs (preferred for serverless indexes)
-    const ids = [];
     for (let i = 0; i < chunkCount; i++) {
       ids.push(`${docId}-${i}`);
     }
-    await nsIndex.deleteMany(ids);
-    return;
+  } else {
+    // Discover vector IDs by prefix for serverless indexes
+    let paginationToken;
+    do {
+      const page = await nsIndex.listPaginated({
+        prefix: `${docId}-`,
+        limit: 100,
+        ...(paginationToken && { paginationToken }),
+      });
+      for (const v of page.vectors || []) {
+        ids.push(v.id);
+      }
+      paginationToken = page.pagination?.next;
+    } while (paginationToken);
   }
 
-  // Fallback: metadata-filter delete (may not work on serverless indexes)
-  await nsIndex.deleteMany({ docId });
+  const batchSize = 1000;
+  for (let i = 0; i < ids.length; i += batchSize) {
+    await nsIndex.deleteMany(ids.slice(i, i + batchSize));
+  }
+}
+
+/**
+ * Reconstructs indexed document metadata directly from Pinecone vector IDs and metadata.
+ * Ensures GET /api/documents works across serverless cold starts without relying on local disk.
+ * @returns {Promise<Array<{id: string, fileName: string, uploadDate: string, chunkCount: number, status: string}>>}
+ */
+async function listDocumentsFromPinecone() {
+  assertRequiredEnv();
+  const client = new Pinecone({ apiKey: pinecone.apiKey });
+  const existingIndexes = await client.listIndexes();
+  const indexExists = (existingIndexes.indexes || []).some(
+    (idx) => idx.name === pinecone.indexName
+  );
+  if (!indexExists) {
+    return [];
+  }
+
+  const nsIndex = await initPinecone();
+
+  const docGroups = new Map();
+  let paginationToken;
+
+  do {
+    const page = await nsIndex.listPaginated({
+      limit: 100,
+      ...(paginationToken && { paginationToken }),
+    });
+
+    for (const v of page.vectors || []) {
+      const match = v.id.match(/^(.+)-(\d+)$/);
+      const docId = match ? match[1] : v.id;
+      const chunkIdx = match ? parseInt(match[2], 10) : 0;
+
+      if (!docGroups.has(docId)) {
+        docGroups.set(docId, { count: 0, sampleId: v.id, minIdx: chunkIdx });
+      }
+      const entry = docGroups.get(docId);
+      entry.count += 1;
+      if (chunkIdx < entry.minIdx) {
+        entry.minIdx = chunkIdx;
+        entry.sampleId = v.id;
+      }
+    }
+
+    paginationToken = page.pagination?.next;
+  } while (paginationToken);
+
+  if (docGroups.size === 0) {
+    return [];
+  }
+
+  const sampleIds = Array.from(docGroups.values()).map((g) => g.sampleId);
+  const records = {};
+  const batchSize = 100;
+  for (let i = 0; i < sampleIds.length; i += batchSize) {
+    const fetched = await nsIndex.fetch(sampleIds.slice(i, i + batchSize));
+    Object.assign(records, fetched.records || {});
+  }
+
+  const docs = [];
+  for (const [docId, group] of docGroups.entries()) {
+    const meta = records[group.sampleId]?.metadata || {};
+    docs.push({
+      id: meta.docId || docId,
+      fileName: meta.fileName || 'Unknown Document',
+      uploadDate: meta.uploadDate || new Date().toISOString(),
+      chunkCount: group.count,
+      status: 'indexed',
+    });
+  }
+
+  return docs;
 }
 
 export {
@@ -145,4 +232,5 @@ export {
   upsertVectors,
   queryVectors,
   deleteVectorsByDocId,
+  listDocumentsFromPinecone,
 };

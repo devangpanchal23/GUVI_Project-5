@@ -3,7 +3,7 @@
  * Catches all thrown errors and returns a consistent JSON error response.
  */
 function errorHandler(err, req, res, next) {
-  const statusCode = err.statusCode || 500;
+  const statusCode = err.statusCode || (err.name === 'MulterError' ? 400 : 500);
   const message = err.message || 'Internal Server Error';
 
   console.error(`[${new Date().toISOString()}] Error:`, err);

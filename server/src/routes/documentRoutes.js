@@ -2,10 +2,10 @@ import express from 'express';
 import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 
-import { addDocument, getDocument, updateDocument, removeDocument, loadDocuments } from '../services/registryService.js';
+import { addDocument, getDocument, removeDocument, loadDocuments, saveDocuments } from '../services/registryService.js';
 import { processFile } from '../services/parserService.js';
 import { embedTexts } from '../services/embeddingService.js';
-import { upsertVectors, deleteVectorsByDocId } from '../services/vectorService.js';
+import { upsertVectors, deleteVectorsByDocId, listDocumentsFromPinecone } from '../services/vectorService.js';
 
 const router = express.Router();
 
@@ -18,7 +18,9 @@ const upload = multer({
     if (ext.endsWith('.pdf') || ext.endsWith('.txt') || ext.endsWith('.md')) {
       cb(null, true);
     } else {
-      cb(new Error('Only .pdf, .txt, and .md files are allowed'), false);
+      const err = new Error('Only .pdf, .txt, and .md files are allowed');
+      err.statusCode = 400;
+      cb(err, false);
     }
   },
 });
@@ -51,6 +53,7 @@ router.post('/upload', upload.single('file'), async (req, res, next) => {
     const embeddings = await embedTexts(texts);
 
     // 3. Upsert vectors to Pinecone
+    const uploadDate = new Date().toISOString();
     const vectors = chunks.map((chunk, i) => ({
       id: `${docId}-${chunk.chunkIndex}`,
       values: embeddings[i],
@@ -58,6 +61,7 @@ router.post('/upload', upload.single('file'), async (req, res, next) => {
         docId,
         fileName,
         chunkIndex: chunk.chunkIndex,
+        uploadDate,
         text: chunk.text,
       },
     }));
@@ -68,7 +72,7 @@ router.post('/upload', upload.single('file'), async (req, res, next) => {
     const docEntry = {
       id: docId,
       fileName,
-      uploadDate: new Date().toISOString(),
+      uploadDate,
       chunkCount: chunks.length,
       status: 'indexed',
     };
@@ -92,10 +96,22 @@ router.post('/upload', upload.single('file'), async (req, res, next) => {
  * GET /api/documents
  * Lists all indexed documents.
  */
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const documents = loadDocuments();
-    res.json({ success: true, data: documents });
+    const localDocs = loadDocuments();
+    if (process.env.VERCEL || localDocs.length === 0) {
+      const pineconeDocs = await listDocumentsFromPinecone();
+      const localById = new Map(localDocs.map((d) => [d.id, d]));
+      const merged = pineconeDocs.map((pDoc) => ({
+        ...pDoc,
+        uploadDate: localById.get(pDoc.id)?.uploadDate || pDoc.uploadDate,
+      }));
+      if (merged.length > 0) {
+        saveDocuments(merged);
+      }
+      return res.json({ success: true, data: merged });
+    }
+    res.json({ success: true, data: localDocs });
   } catch (error) {
     next(error);
   }
@@ -109,7 +125,11 @@ router.delete('/:docId', async (req, res, next) => {
   try {
     const { docId } = req.params;
 
-    const doc = getDocument(docId);
+    let doc = getDocument(docId);
+    if (!doc && process.env.VERCEL) {
+      const pineconeDocs = await listDocumentsFromPinecone();
+      doc = pineconeDocs.find((d) => d.id === docId);
+    }
     if (!doc) {
       return res.status(404).json({ success: false, error: { message: 'Document not found' } });
     }

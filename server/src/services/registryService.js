@@ -5,7 +5,9 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.join(__dirname, '..', '..', 'data');
+const DATA_DIR = process.env.VERCEL
+  ? '/tmp/project05-data'
+  : path.join(__dirname, '..', '..', 'data');
 const DOCUMENTS_PATH = path.join(DATA_DIR, 'documents.json');
 
 // Ensure the data directory and documents.json exist on first load
@@ -42,10 +44,14 @@ function loadDocuments() {
  */
 function saveDocuments(documents) {
   try {
+    ensureDataDir();
     fs.writeFileSync(DOCUMENTS_PATH, JSON.stringify(documents, null, 2), 'utf8');
   } catch (error) {
     console.error('Failed to save documents registry:', error);
-    throw new Error('Failed to persist document metadata');
+    // Avoid failing requests on read-only serverless filesystems when Pinecone holds the source of truth
+    if (!process.env.VERCEL) {
+      throw new Error('Failed to persist document metadata');
+    }
   }
 }
 

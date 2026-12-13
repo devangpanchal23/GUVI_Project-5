@@ -1,12 +1,19 @@
 import { GoogleGenAI } from '@google/genai';
 
-import config from '../config/env.js';
+import config, { assertRequiredEnv } from '../config/env.js';
 
 const { gemini, rag } = config;
 import { embedQuery } from './embeddingService.js';
 import { queryVectors } from './vectorService.js';
 
-const ai = new GoogleGenAI({ apiKey: gemini.apiKey });
+let aiClient = null;
+function getAiClient() {
+  assertRequiredEnv();
+  if (!aiClient) {
+    aiClient = new GoogleGenAI({ apiKey: gemini.apiKey });
+  }
+  return aiClient;
+}
 
 const SYSTEM_INSTRUCTION = `You are a helpful AI assistant that answers questions based ONLY on the provided document sources.
 
@@ -62,19 +69,40 @@ async function generateAnswer(question, docIds = []) {
     .map((s) => `[Source ${s.id}] ${s.text}`)
     .join('\n\n');
 
-  // 4. Generate answer via Gemini with system instruction
-  const response = await ai.models.generateContent({
-    model: gemini.chatModel,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { text: SYSTEM_INSTRUCTION },
-          { text: `\n\nSOURCES:\n${context}\n\nQUESTION: ${question}` },
+  // 4. Generate answer via Gemini with system instruction and 429 retry
+  const maxRetries = 3;
+  let response;
+  let lastError;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      response = await getAiClient().models.generateContent({
+        model: gemini.chatModel,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: SYSTEM_INSTRUCTION },
+              { text: `\n\nSOURCES:\n${context}\n\nQUESTION: ${question}` },
+            ],
+          },
         ],
-      },
-    ],
-  });
+      });
+      break;
+    } catch (error) {
+      lastError = error;
+      const isRateLimit =
+        error.status === 429 ||
+        error.message?.includes('429') ||
+        error.message?.includes('rate limit');
+      if (!isRateLimit || attempt === maxRetries) {
+        throw error;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.pow(2, attempt) * 1000)
+      );
+    }
+  }
+  if (!response) throw lastError;
 
   const answer = response.text || 'No answer generated.';
 

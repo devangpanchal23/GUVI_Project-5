@@ -1,10 +1,17 @@
 import { GoogleGenAI } from '@google/genai';
 
-import config from '../config/env.js';
+import config, { assertRequiredEnv } from '../config/env.js';
 
 const { gemini } = config;
 
-const ai = new GoogleGenAI({ apiKey: gemini.apiKey });
+let aiClient = null;
+function getAiClient() {
+  assertRequiredEnv();
+  if (!aiClient) {
+    aiClient = new GoogleGenAI({ apiKey: gemini.apiKey });
+  }
+  return aiClient;
+}
 
 /**
  * Generates embeddings for an array of texts in batches.
@@ -30,7 +37,7 @@ async function embedTexts(texts) {
         let lastError;
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
           try {
-            const response = await ai.models.embedContent({
+            const response = await getAiClient().models.embedContent({
               model: gemini.embeddingModel,
               contents: [{ parts: [{ text }] }],
               config: {
