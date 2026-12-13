@@ -44,13 +44,13 @@ app.options('*', corsMiddleware);
 
 app.use(express.json({ limit: '4mb' }));
 
-// Root endpoint
-app.get('/', (req, res) => {
+// Root & /api base endpoints
+app.get(['/', '/api'], (req, res) => {
   res.json({
     success: true,
     service: 'Project 05 RAG Server',
     status: 'ok',
-    health: '/api/health',
+    endpoints: ['/api/health', '/api/documents', '/api/chat'],
   });
 });
 
