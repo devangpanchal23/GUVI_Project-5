@@ -103,10 +103,10 @@ cd ../client
 cp .env.example .env
 ```
 
-Edit `client/.env` if your backend runs on a different URL:
+Edit `client/.env` if your backend runs on a different origin (origin only, no `/api`, no trailing slash):
 
 ```
-VITE_API_URL=http://localhost:5000/api
+VITE_API_URL=http://localhost:5000
 ```
 
 #### 4. Install dependencies
@@ -184,9 +184,12 @@ Set this Environment Variable **before building/deploying**:
 
 | Variable | Value |
 |---|---|
-| `VITE_API_URL` | `https://your-server-project.vercel.app/api` |
+| `VITE_API_URL` | `https://your-server-project.vercel.app` |
 
-> Whenever you change `VITE_API_URL`, trigger a fresh **Redeploy** so Vite rebuilds the bundle with the new URL.
+- **Correct:** `https://your-server-project.vercel.app` (server origin only, no trailing slash, no `/api`)
+- **Wrong:** `https://your-server-project.vercel.app/api` or `https://your-server-project.vercel.app/`
+
+> Deploy the **server project first**, then the **client project**. Whenever you change `VITE_API_URL`, trigger a fresh **Redeploy** so Vite rebuilds the bundle with the new origin.
 
 ## Troubleshooting `"Failed to fetch"`
 
@@ -194,7 +197,7 @@ Set this Environment Variable **before building/deploying**:
 |---|---|---|
 | Upload > `4.5 MB` on Vercel | Vercel edge rejects payloads over `4.5 MB` with `413` and **no CORS headers**, which browsers report as `Failed to fetch` | Keep files `<= 4 MB` (validated in UI & multer) or move to direct browser uploads to Vercel Blob |
 | `CLIENT_ORIGIN` mismatch | Browser blocks cross-origin requests or preflight `OPTIONS` if the deployed client URL isn't in `CLIENT_ORIGIN` | Set `CLIENT_ORIGIN=https://your-client.vercel.app` (no trailing slash) in the server Vercel project and redeploy |
-| Missing/stale `VITE_API_URL` | Client points to `http://localhost:5000/api` or an old URL baked in at build time | Set `VITE_API_URL=https://your-server.vercel.app/api` in the client Vercel project and **redeploy** |
+| Missing/stale `VITE_API_URL` | Client fails to connect or hits an old URL baked in at build time | Set `VITE_API_URL=https://your-server.vercel.app` (origin only, no `/api`) in the client Vercel project and **redeploy** |
 | Server cold-start crash (`500` / missing CORS) | Missing `MONGODB_URI`, `GEMINI_API_KEY`, or `PINECONE_API_KEY` or read-only filesystem error | Add all required env vars in Vercel and verify `GET /api/health` returns `configured: true` |
 
 ## Environment Variables
@@ -225,7 +228,7 @@ Set this Environment Variable **before building/deploying**:
 
 | Variable | Description | Default |
 |---|---|---|
-| `VITE_API_URL` | Backend API base URL | `http://localhost:5000/api` |
+| `VITE_API_URL` | Backend server origin (client appends `/api/...`) | `http://localhost:5000` |
 
 ## API Endpoints
 

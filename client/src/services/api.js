@@ -1,16 +1,34 @@
-const RAW_API_URL = import.meta.env.VITE_API_URL || '';
-const API_URL = RAW_API_URL.replace(/\/$/, '');
-
 export const MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB
 export const ALLOWED_EXTENSIONS = ['.pdf', '.txt', '.md'];
 
-function getApiUrl() {
-  if (!API_URL) {
+/**
+ * Normalizes a server base URL to its origin (no trailing slash, no trailing /api)
+ * so appending `/api/...` never produces double slashes or `/api/api/...`.
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+export function normalizeBaseUrl(rawUrl = '') {
+  return String(rawUrl)
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '')
+    .replace(/\/+$/, '');
+}
+
+/**
+ * Builds a full API endpoint URL using VITE_API_URL as the server origin.
+ * @param {string} path - Path starting with `/api/...`
+ * @returns {string}
+ */
+export function buildApiUrl(path) {
+  const baseUrl = normalizeBaseUrl(import.meta.env.VITE_API_URL || '');
+  if (!baseUrl) {
     throw new Error(
-      'VITE_API_URL is not configured. Add VITE_API_URL to your client Vercel Environment Variables (e.g. https://<your-server>.vercel.app/api) and redeploy.'
+      'VITE_API_URL is not configured. Set VITE_API_URL to your server origin (for example https://your-server.vercel.app) and redeploy.'
     );
   }
-  return API_URL;
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${baseUrl}${normalizedPath}`;
 }
 
 async function parseErrorMessage(response, fallback) {
@@ -25,10 +43,11 @@ async function parseErrorMessage(response, fallback) {
  * @returns {Promise<{docId: string, fileName: string, chunkCount: number, status: string}>}
  */
 export async function uploadDocument(file) {
+  const url = buildApiUrl('/api/documents/upload');
   const formData = new FormData();
   formData.append('file', file);
 
-  const response = await fetch(`${getApiUrl()}/documents/upload`, {
+  const response = await fetch(url, {
     method: 'POST',
     body: formData,
   });
@@ -46,16 +65,23 @@ export async function uploadDocument(file) {
  * @returns {Promise<Array<{id: string, fileName: string, uploadDate: string, chunkCount: number, status: string}>>}
  */
 export async function fetchDocuments() {
-  const response = await fetch(`${getApiUrl()}/documents`, {
-    method: 'GET',
-  });
+  const url = buildApiUrl('/api/documents');
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+    });
 
-  if (!response.ok) {
-    throw new Error(await parseErrorMessage(response, 'Failed to fetch documents'));
+    if (!response.ok) {
+      const msg = await parseErrorMessage(response, 'Failed to fetch documents');
+      throw new Error(msg);
+    }
+
+    const data = await response.json();
+    return data.data || [];
+  } catch (err) {
+    console.error(`Failed to load documents from ${url}:`, err.message || err);
+    throw err;
   }
-
-  const data = await response.json();
-  return data.data || [];
 }
 
 /**
@@ -64,7 +90,8 @@ export async function fetchDocuments() {
  * @returns {Promise<void>}
  */
 export async function deleteDocument(docId) {
-  const response = await fetch(`${getApiUrl()}/documents/${docId}`, {
+  const url = buildApiUrl(`/api/documents/${docId}`);
+  const response = await fetch(url, {
     method: 'DELETE',
   });
 
@@ -80,7 +107,8 @@ export async function deleteDocument(docId) {
  * @returns {Promise<{answer: string, sources: Array<{id: number, text: string, fileName: string, score: number}>}>}
  */
 export async function sendChat(question, docIds = []) {
-  const response = await fetch(`${getApiUrl()}/chat`, {
+  const url = buildApiUrl('/api/chat');
+  const response = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
