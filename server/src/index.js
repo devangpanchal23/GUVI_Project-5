@@ -15,15 +15,29 @@ const configuredOrigins = (env.clientOrigin || '')
   .filter(Boolean);
 
 const isDev = env.nodeEnv !== 'production';
+const hasExplicitClientOrigin = Boolean(process.env.CLIENT_ORIGIN || process.env.CLIENT_URL);
+
+function matchesOriginPattern(origin, pattern) {
+  if (pattern === '*') return true;
+  if (pattern === origin) return true;
+  if (pattern.includes('*')) {
+    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    return new RegExp(`^${escaped}$`).test(origin);
+  }
+  return false;
+}
 
 const corsOptions = {
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
     const normalized = origin.replace(/\/$/, '');
+    const matchesConfigured = configuredOrigins.some((pattern) =>
+      matchesOriginPattern(normalized, pattern)
+    );
     if (
-      configuredOrigins.includes('*') ||
-      configuredOrigins.includes(normalized) ||
-      (isDev && normalized === 'http://localhost:5173')
+      matchesConfigured ||
+      (isDev && normalized === 'http://localhost:5173') ||
+      (process.env.VERCEL && !hasExplicitClientOrigin && normalized.endsWith('.vercel.app'))
     ) {
       return callback(null, true);
     }
