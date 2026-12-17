@@ -2,7 +2,7 @@ import { Pinecone } from '@pinecone-database/pinecone';
 
 import config, { assertRequiredEnv } from '../config/env.js';
 
-const { pinecone, gemini } = config;
+const { pinecone } = config;
 
 if (!globalThis.__pineconeCache) {
   globalThis.__pineconeCache = { client: null, index: null, initPromise: null };
@@ -51,7 +51,7 @@ async function initPinecone() {
       if (!indexExists) {
         await client.createIndex({
           name: pinecone.indexName,
-          dimension: gemini.embeddingDimension,
+          dimension: 768,
           metric: 'cosine',
           spec: {
             serverless: {
@@ -66,7 +66,7 @@ async function initPinecone() {
 
       const nsIndex = client
         .index(pinecone.indexName)
-        .namespace(pinecone.namespace || 'default');
+        .namespace(pinecone.namespace);
       cache.client = client;
       cache.index = nsIndex;
       return nsIndex;

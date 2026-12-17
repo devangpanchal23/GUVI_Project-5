@@ -14,7 +14,7 @@ async function main() {
 
   // b. POST /api/documents/upload — upload a small in-memory .txt sample
   const sampleText =
-    'Project 05 uses Gemini 768-dimension embeddings and Pinecone cosine similarity for grounded Q&A.';
+    'Project 05 uses Cloudflare Workers AI 768-dimension embeddings and Pinecone cosine similarity for grounded Q&A.';
   const blob = new Blob([sampleText], { type: 'text/plain' });
   const formData = new FormData();
   formData.append('file', blob, 'smoke-test-document.txt');

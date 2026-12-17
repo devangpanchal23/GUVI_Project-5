@@ -1,18 +1,19 @@
-import { GoogleGenAI } from '@google/genai';
+import config from '../config/env.js';
 
-import config, { assertRequiredEnv } from '../config/env.js';
-
-const { gemini, rag } = config;
+const { cloudflare, rag } = config;
 import { embedQuery } from './embeddingService.js';
 import { queryVectors } from './vectorService.js';
 
-let aiClient = null;
-function getAiClient() {
-  assertRequiredEnv();
-  if (!aiClient) {
-    aiClient = new GoogleGenAI({ apiKey: gemini.apiKey });
+function getCloudflareCredentials() {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  const missing = [];
+  if (!accountId) missing.push('CLOUDFLARE_ACCOUNT_ID');
+  if (!apiToken) missing.push('CLOUDFLARE_API_TOKEN');
+  if (missing.length > 0) {
+    throw new Error(`Missing required Cloudflare environment variable(s): ${missing.join(', ')}`);
   }
-  return aiClient;
+  return { accountId, apiToken };
 }
 
 const SYSTEM_INSTRUCTION = `You are a helpful AI assistant that answers questions based ONLY on the provided document sources.
@@ -69,42 +70,57 @@ async function generateAnswer(question, docIds = []) {
     .map((s) => `[Source ${s.id}] ${s.text}`)
     .join('\n\n');
 
-  // 4. Generate answer via Gemini with system instruction and 429 retry
-  const maxRetries = 3;
-  let response;
-  let lastError;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+  // 4. Generate answer via Cloudflare Workers AI with the existing grounding instructions
+  const { accountId, apiToken } = getCloudflareCredentials();
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
+  const body = JSON.stringify({
+    model: cloudflare.chatModel,
+    messages: [
+      { role: 'system', content: SYSTEM_INSTRUCTION },
+      { role: 'user', content: `SOURCES:\n${context}\n\nQUESTION: ${question}` },
+    ],
+    temperature: 0.2,
+  });
+
+  let payload;
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body,
+    });
+    const responseBody = await response.text();
     try {
-      response = await getAiClient().models.generateContent({
-        model: gemini.chatModel,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: SYSTEM_INSTRUCTION },
-              { text: `\n\nSOURCES:\n${context}\n\nQUESTION: ${question}` },
-            ],
-          },
-        ],
-      });
-      break;
-    } catch (error) {
-      lastError = error;
-      const isRateLimit =
-        error.status === 429 ||
-        error.message?.includes('429') ||
-        error.message?.includes('rate limit');
-      if (!isRateLimit || attempt === maxRetries) {
-        throw error;
-      }
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.pow(2, attempt) * 1000)
+      payload = JSON.parse(responseBody);
+    } catch {
+      payload = null;
+    }
+
+    if (response.status === 429 && attempt < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 2 ** attempt * 1000));
+      continue;
+    }
+    if (!response.ok) {
+      const details = payload?.errors
+        ?.map((error) => error.message || JSON.stringify(error))
+        .filter(Boolean)
+        .join('; ');
+      throw new Error(
+        `Cloudflare chat request failed (HTTP ${response.status}): ${
+          details || payload?.message || responseBody || 'No error details returned'
+        }`
       );
     }
+    break;
   }
-  if (!response) throw lastError;
 
-  const answer = response.text || 'No answer generated.';
+  const answer = payload?.choices?.[0]?.message?.content;
+  if (typeof answer !== 'string') {
+    throw new Error('Cloudflare chat response did not contain choices[0].message.content');
+  }
 
   return {
     answer,

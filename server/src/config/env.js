@@ -1,7 +1,12 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-const BASE_REQUIRED_ENV = ['GEMINI_API_KEY', 'PINECONE_API_KEY', 'PINECONE_INDEX_NAME'];
+const BASE_REQUIRED_ENV = [
+  'CLOUDFLARE_ACCOUNT_ID',
+  'CLOUDFLARE_API_TOKEN',
+  'PINECONE_API_KEY',
+  'PINECONE_INDEX_NAME',
+];
 
 function getMissingEnv() {
   const required = [...BASE_REQUIRED_ENV];
@@ -32,17 +37,17 @@ export default {
     dbName: process.env.MONGODB_DB || 'docqa',
   },
 
-  gemini: {
-    apiKey: process.env.GEMINI_API_KEY,
-    embeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
-    chatModel: process.env.GEMINI_CHAT_MODEL || 'gemini-3.5-flash-lite',
-    embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION, 10) || 768,
+  cloudflare: {
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+    apiToken: process.env.CLOUDFLARE_API_TOKEN,
+    embeddingModel: process.env.CLOUDFLARE_EMBEDDING_MODEL || '@cf/baai/bge-base-en-v1.5',
+    chatModel: process.env.CLOUDFLARE_CHAT_MODEL || '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
   },
 
   pinecone: {
     apiKey: process.env.PINECONE_API_KEY,
     indexName: process.env.PINECONE_INDEX_NAME,
-    namespace: process.env.PINECONE_NAMESPACE || 'default',
+    namespace: process.env.PINECONE_NAMESPACE || 'cf-bge-base-v15',
     environment: process.env.PINECONE_ENVIRONMENT,
   },
 
