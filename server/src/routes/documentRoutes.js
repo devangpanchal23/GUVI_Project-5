@@ -56,7 +56,7 @@ router.post(
     }
 
     // 2. Generate embeddings for all chunk texts
-    const texts = chunks.map((c) => c.text);
+    const texts = chunks.map((c) => c.embeddingInput || c.text);
     const embeddings = await embedTexts(texts);
 
     // 3. Upsert vectors to Pinecone
@@ -68,6 +68,7 @@ router.post(
         docId,
         fileName,
         chunkIndex: chunk.chunkIndex,
+        sectionTitle: chunk.sectionTitle,
         uploadedAt,
         text: chunk.text,
       },
@@ -87,7 +88,20 @@ router.post(
       uploadDate: uploadedAt,
       status: 'indexed',
     };
-    await addDocument(docEntry);
+    try {
+      await addDocument(docEntry);
+    } catch (error) {
+      try {
+        await deleteVectorsByDocId(docId, chunks.length);
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          `Document registry write failed and Pinecone vector cleanup also failed: ${cleanupError.message}`,
+          { cause: error }
+        );
+      }
+      throw error;
+    }
 
     res.status(201).json({
       success: true,

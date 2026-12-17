@@ -32,6 +32,50 @@ FORMAT:
 - Do not reference sources that were not provided
 `;
 
+function deduplicateMatches(matches) {
+  const seenChunkKeys = new Set();
+  const seenTexts = new Set();
+
+  return matches.filter((match) => {
+    const metadata = match.metadata || {};
+    const hasChunkKey = metadata.docId != null && metadata.chunkIndex != null;
+    const chunkKey = hasChunkKey ? `${metadata.docId}:${metadata.chunkIndex}` : null;
+    const text = typeof metadata.text === 'string' ? metadata.text.trim() : '';
+
+    if (chunkKey && seenChunkKeys.has(chunkKey)) return false;
+    if (text && seenTexts.has(text)) return false;
+
+    if (chunkKey) seenChunkKeys.add(chunkKey);
+    if (text) seenTexts.add(text);
+    return true;
+  });
+}
+
+function sortMatchesByDocumentOrder(matches) {
+  return [...matches].sort((left, right) => {
+    const leftMetadata = left.metadata || {};
+    const rightMetadata = right.metadata || {};
+    const fileOrder = String(leftMetadata.fileName || '').localeCompare(
+      String(rightMetadata.fileName || '')
+    );
+    if (fileOrder !== 0) return fileOrder;
+
+    const leftIndex = Number(leftMetadata.chunkIndex ?? Number.MAX_SAFE_INTEGER);
+    const rightIndex = Number(rightMetadata.chunkIndex ?? Number.MAX_SAFE_INTEGER);
+    return leftIndex - rightIndex;
+  });
+}
+
+function removeInvalidCitations(answer, sourceCount) {
+  return answer
+    .replace(/\[Source\s+(\d+)\]/gi, (tag, number) => {
+      const sourceNumber = Number(number);
+      return sourceNumber >= 1 && sourceNumber <= sourceCount ? tag : '';
+    })
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 /**
  * Processes a user question: retrieves relevant chunks, generates a grounded answer.
  * @param {string} question
@@ -57,13 +101,15 @@ async function generateAnswer(question, docIds = []) {
     };
   }
 
-  // 3. Build context from matches
-  const sources = matches.map((m, idx) => ({
+  // 3. Deduplicate and restore document reading order before numbering sources.
+  const orderedMatches = sortMatchesByDocumentOrder(deduplicateMatches(matches));
+  const sources = orderedMatches.map((m, idx) => ({
     id: idx + 1,
     text: m.metadata.text || '',
     fileName: m.metadata.fileName || 'Unknown',
     score: m.score,
     chunkIndex: m.metadata.chunkIndex || 0,
+    sectionTitle: m.metadata.sectionTitle || 'General',
   }));
 
   const context = sources
@@ -117,10 +163,11 @@ async function generateAnswer(question, docIds = []) {
     break;
   }
 
-  const answer = payload?.choices?.[0]?.message?.content;
-  if (typeof answer !== 'string') {
+  const generatedAnswer = payload?.choices?.[0]?.message?.content;
+  if (typeof generatedAnswer !== 'string') {
     throw new Error('Cloudflare chat response did not contain choices[0].message.content');
   }
+  const answer = removeInvalidCitations(generatedAnswer, sources.length);
 
   return {
     answer,
