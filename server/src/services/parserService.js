@@ -40,6 +40,11 @@ function getSectionHeading(line) {
     return { title: markdownHeading[1].trim(), text: markdownHeading[1].trim() };
   }
 
+  const projectHeading = line.match(/^Project\s+\d+\b(?:(?:\s*[:\-–—]\s*).*)?$/i);
+  if (projectHeading) {
+    return { title: line, text: line };
+  }
+
   const numberedHeading = line.match(/^\d+(?:\.\d+)*[.)]?\s+(.+?)\s*$/);
   if (numberedHeading) {
     return { title: numberedHeading[1].trim(), text: line };

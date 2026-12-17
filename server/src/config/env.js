@@ -53,7 +53,9 @@ export default {
 
   rag: {
     similarityThreshold: parseFloat(process.env.SIMILARITY_THRESHOLD) || 0.35,
-    topK: parseInt(process.env.TOP_K, 10) || 5,
+    topK: parseInt(process.env.TOP_K, 10) || 12,
+    broadTopK: parseInt(process.env.BROAD_TOP_K, 10) || 30,
+    maxContextChars: parseInt(process.env.MAX_CONTEXT_CHARS, 10) || 14000,
     chunkSize: parseInt(process.env.CHUNK_SIZE, 10) || 800,
     chunkOverlap: parseInt(process.env.CHUNK_OVERLAP, 10) || 150,
   },

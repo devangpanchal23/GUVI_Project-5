@@ -2,7 +2,16 @@ import config from '../config/env.js';
 
 const { cloudflare, rag } = config;
 import { embedQuery } from './embeddingService.js';
-import { queryVectors } from './vectorService.js';
+import { fetchDocChunks, queryVectors } from './vectorService.js';
+import { loadDocuments } from './registryService.js';
+
+const BROAD_QUERY_PATTERN =
+  /\b(?:all|every|list|summari[sz]e|summary|overview|entire|whole|full|how\s+many|projects|topics|sections|outline|compare|total|describe\s+each)\b/i;
+const CONTEXT_SOURCE_OVERHEAD = 32;
+
+function isBroadQuery(question) {
+  return BROAD_QUERY_PATTERN.test(question);
+}
 
 function getCloudflareCredentials() {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -76,23 +85,144 @@ function removeInvalidCitations(answer, sourceCount) {
     .trim();
 }
 
+function truncateContextText(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  const suffix = ' …[truncated]';
+  if (maxChars <= suffix.length) return '…'.slice(0, maxChars);
+
+  const contentLimit = maxChars - suffix.length;
+  let end = -1;
+  for (const match of text.matchAll(/[.!?](?=\s|$)/g)) {
+    const sentenceEnd = match.index + 1;
+    if (sentenceEnd > contentLimit) break;
+    end = sentenceEnd;
+  }
+  if (end < 0) end = text.lastIndexOf(' ', contentLimit);
+  if (end <= 0) end = maxChars - suffix.length;
+  return `${text.slice(0, end).trimEnd()}${suffix}`;
+}
+
+function packMatches(matches, maxContextChars) {
+  const budget = Math.max(0, maxContextChars);
+  const sectionGroups = new Map();
+
+  for (const match of matches) {
+    const metadata = match.metadata || {};
+    const sectionTitle = metadata.sectionTitle || 'General';
+    const sectionKey = `${metadata.docId || ''}\u0000${sectionTitle}`;
+    if (!sectionGroups.has(sectionKey)) sectionGroups.set(sectionKey, []);
+    sectionGroups.get(sectionKey).push(match);
+  }
+
+  const groups = Array.from(sectionGroups.values());
+  if (groups.length === 0 || budget <= CONTEXT_SOURCE_OVERHEAD) return [];
+
+  const maxCoverageGroups = Math.floor(budget / (CONTEXT_SOURCE_OVERHEAD + 1));
+  if (maxCoverageGroups === 0) return [];
+  const coverageCount = Math.min(groups.length, maxCoverageGroups);
+  const coverageGroups =
+    coverageCount === groups.length
+      ? groups
+      : Array.from({ length: coverageCount }, (_, index) => {
+          const groupIndex =
+            coverageCount === 1
+              ? Math.floor((groups.length - 1) / 2)
+              : Math.round((index * (groups.length - 1)) / (coverageCount - 1));
+          return groups[groupIndex];
+        });
+  const perSectionAllowance =
+    Math.floor(budget / coverageGroups.length) - CONTEXT_SOURCE_OVERHEAD;
+
+  const selected = [];
+  const selectedMatches = new Set();
+  const selectedGroups = new Set();
+  let usedChars = 0;
+
+  for (const group of coverageGroups) {
+    const match = group[0];
+    const originalText = String(match.metadata?.text || '');
+    if (!originalText) continue;
+
+    const text = truncateContextText(originalText, perSectionAllowance);
+    selected.push({
+      ...match,
+      metadata: { ...match.metadata, text },
+    });
+    selectedMatches.add(match);
+    selectedGroups.add(group);
+    usedChars += text.length + CONTEXT_SOURCE_OVERHEAD;
+  }
+
+  for (const group of groups) {
+    if (selectedGroups.has(group)) continue;
+    const match = group[0];
+    const text = String(match.metadata?.text || '');
+    const cost = text.length + CONTEXT_SOURCE_OVERHEAD;
+    if (text && usedChars + cost <= budget) {
+      selected.push(match);
+      selectedMatches.add(match);
+      usedChars += cost;
+    }
+  }
+
+  const maxGroupLength = groups.reduce(
+    (maximum, group) => Math.max(maximum, group.length),
+    0
+  );
+  for (let depth = 1; depth < maxGroupLength; depth++) {
+    for (const group of groups) {
+      const match = group[depth];
+      if (!match || selectedMatches.has(match)) continue;
+
+      const text = String(match.metadata?.text || '');
+      const cost = text.length + CONTEXT_SOURCE_OVERHEAD;
+      if (text && usedChars + cost <= budget) {
+        selected.push(match);
+        selectedMatches.add(match);
+        usedChars += cost;
+      }
+    }
+  }
+
+  return sortMatchesByDocumentOrder(selected);
+}
+
 /**
  * Processes a user question: retrieves relevant chunks, generates a grounded answer.
  * @param {string} question
  * @param {string[]} [docIds] optional filter by document IDs
- * @returns {Promise<{answer: string, sources: Array<{id: number, text: string, fileName: string, score: number}>}>}
+ * @returns {Promise<{answer: string, sources: Array<{id: number, text: string, fileName: string, score: number|null}>}>}
  */
 async function generateAnswer(question, docIds = []) {
-  // 1. Embed the question
   const queryEmbedding = await embedQuery(question);
+  const selectedDocIds = Array.isArray(docIds) ? docIds : [];
+  const broadQuery = isBroadQuery(question);
+  let matches;
 
-  // 2. Query Pinecone for top K matches
-  const matches = await queryVectors(
-    queryEmbedding,
-    rag.topK,
-    docIds,
-    rag.similarityThreshold
-  );
+  if (broadQuery) {
+    let fullDocumentIds = selectedDocIds;
+    if (fullDocumentIds.length === 0) {
+      const activeDocuments = await loadDocuments();
+      if (activeDocuments.length === 1) {
+        const onlyDocumentId = activeDocuments[0].docId || activeDocuments[0].id;
+        if (onlyDocumentId) fullDocumentIds = [onlyDocumentId];
+      }
+    }
+
+    matches =
+      fullDocumentIds.length > 0
+        ? await fetchDocChunks(fullDocumentIds)
+        : await queryVectors(queryEmbedding, { topK: rag.broadTopK });
+  } else {
+    const relevantMatches = await queryVectors(queryEmbedding, {
+      topK: rag.topK,
+      docIds: selectedDocIds,
+    });
+    matches = relevantMatches.filter(
+      (match) =>
+        typeof match.score === 'number' && match.score >= rag.similarityThreshold
+    );
+  }
 
   if (matches.length === 0) {
     return {
@@ -101,9 +231,14 @@ async function generateAnswer(question, docIds = []) {
     };
   }
 
-  // 3. Deduplicate and restore document reading order before numbering sources.
   const orderedMatches = sortMatchesByDocumentOrder(deduplicateMatches(matches));
-  const sources = orderedMatches.map((m, idx) => ({
+  const packedMatches = packMatches(orderedMatches, rag.maxContextChars);
+  if (packedMatches.length === 0) {
+    throw new Error('MAX_CONTEXT_CHARS is too small to include source context');
+  }
+
+  // Assign citation numbers only after reading-order sorting and context packing.
+  const sources = packedMatches.map((m, idx) => ({
     id: idx + 1,
     text: m.metadata.text || '',
     fileName: m.metadata.fileName || 'Unknown',
@@ -115,14 +250,19 @@ async function generateAnswer(question, docIds = []) {
   const context = sources
     .map((s) => `[Source ${s.id}] ${s.text}`)
     .join('\n\n');
+  if (context.length > rag.maxContextChars) {
+    throw new Error('Packed RAG context exceeded MAX_CONTEXT_CHARS');
+  }
 
-  // 4. Generate answer via Cloudflare Workers AI with the existing grounding instructions
   const { accountId, apiToken } = getCloudflareCredentials();
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
+  const systemInstruction = broadQuery
+    ? `${SYSTEM_INSTRUCTION}\n\nFor this broad question, cover every distinct item or project present in the provided sources, in source order. Cite each item with its corresponding [Source N].`
+    : SYSTEM_INSTRUCTION;
   const body = JSON.stringify({
     model: cloudflare.chatModel,
     messages: [
-      { role: 'system', content: SYSTEM_INSTRUCTION },
+      { role: 'system', content: systemInstruction },
       { role: 'user', content: `SOURCES:\n${context}\n\nQUESTION: ${question}` },
     ],
     temperature: 0.2,
@@ -177,5 +317,6 @@ async function generateAnswer(question, docIds = []) {
 
 export {
   generateAnswer,
+  isBroadQuery,
   SYSTEM_INSTRUCTION,
 };

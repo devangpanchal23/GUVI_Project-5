@@ -96,28 +96,34 @@ async function upsertVectors(vectors) {
 /**
  * Queries Pinecone for the top K semantic matches.
  * @param {number[]} queryEmbedding
- * @param {number} topK
+ * @param {number|{topK: number, docIds?: string[], threshold?: number}} topKOrOptions
  * @param {string[]} [docIds] optional filter by document IDs
  * @param {number} [threshold] minimum similarity score
  * @returns {Promise<Array<{id: string, score: number, metadata: Object}>}
  */
-async function queryVectors(queryEmbedding, topK, docIds = [], threshold = 0.35) {
+async function queryVectors(queryEmbedding, topKOrOptions, docIds = [], threshold = 0.35) {
   const nsIndex = await initPinecone();
+  const options =
+    typeof topKOrOptions === 'object' && topKOrOptions !== null
+      ? topKOrOptions
+      : { topK: topKOrOptions, docIds, threshold };
 
   const queryOptions = {
     vector: queryEmbedding,
-    topK,
+    topK: options.topK,
     includeMetadata: true,
   };
 
-  if (docIds && docIds.length > 0) {
-    queryOptions.filter = { docId: { $in: docIds } };
+  if (options.docIds && options.docIds.length > 0) {
+    queryOptions.filter = { docId: { $in: options.docIds } };
   }
 
   const response = await nsIndex.query(queryOptions);
 
   const matches = (response.matches || []).filter(
-    (m) => m.score !== undefined && m.score >= threshold
+    (match) =>
+      options.threshold == null ||
+      (match.score !== undefined && match.score >= options.threshold)
   );
 
   return matches.map((m) => ({
@@ -125,6 +131,63 @@ async function queryVectors(queryEmbedding, topK, docIds = [], threshold = 0.35)
     score: m.score,
     metadata: m.metadata || {},
   }));
+}
+
+/**
+ * Fetches every vector in the configured namespace for the requested documents.
+ * With no IDs, it enumerates all vectors in the namespace.
+ * @param {string[]} [docIds]
+ * @returns {Promise<Array<{id: string, score: number, metadata: Object}>>}
+ */
+async function fetchDocChunks(docIds = []) {
+  const nsIndex = await initPinecone();
+  const prefixes = docIds.length > 0 ? docIds.map((docId) => `${docId}-`) : [null];
+  const vectorIds = new Set();
+
+  for (const prefix of prefixes) {
+    let paginationToken;
+    do {
+      const page = await nsIndex.listPaginated({
+        limit: 100,
+        ...(prefix && { prefix }),
+        ...(paginationToken && { paginationToken }),
+      });
+      for (const vector of page.vectors || []) {
+        vectorIds.add(vector.id);
+      }
+      paginationToken = page.pagination?.next;
+    } while (paginationToken);
+  }
+
+  const ids = Array.from(vectorIds);
+  const requestedDocIds = new Set(docIds);
+  const records = {};
+  const batchSize = 100;
+  for (let i = 0; i < ids.length; i += batchSize) {
+    const response = await nsIndex.fetch(ids.slice(i, i + batchSize));
+    Object.assign(records, response.records || {});
+  }
+
+  return ids
+    .map((id) => ({
+      id,
+      score: 1,
+      metadata: records[id]?.metadata || {},
+    }))
+    .filter(
+      ({ metadata }) =>
+        requestedDocIds.size === 0 || requestedDocIds.has(metadata.docId)
+    )
+    .sort((left, right) => {
+      const fileOrder = String(left.metadata.fileName || '').localeCompare(
+        String(right.metadata.fileName || '')
+      );
+      if (fileOrder !== 0) return fileOrder;
+      return (
+        Number(left.metadata.chunkIndex ?? Number.MAX_SAFE_INTEGER) -
+        Number(right.metadata.chunkIndex ?? Number.MAX_SAFE_INTEGER)
+      );
+    });
 }
 
 /**
@@ -242,6 +305,7 @@ export {
   initPinecone,
   upsertVectors,
   queryVectors,
+  fetchDocChunks,
   deleteVectorsByDocId,
   listDocumentsFromPinecone,
 };
